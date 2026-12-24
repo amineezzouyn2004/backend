@@ -66,6 +66,8 @@ class RequestGuardMiddleware(BaseHTTPMiddleware):
         origin = request.headers.get("origin")
         origin_protected = {
             "/v1/orders",
+            "/v1/checkout/orders",
+            "/v1/checkout/card-sessions",
             "/v1/admin/login",
             "/v1/events/view",
         }
@@ -105,7 +107,7 @@ class RequestGuardMiddleware(BaseHTTPMiddleware):
         if (
             self.settings.rate_limit_enabled
             and request.method == "POST"
-            and request.url.path == "/v1/orders"
+            and request.url.path in {"/v1/orders", "/v1/checkout/orders"}
         ):
             client = request.client.host if request.client else "unknown"
             if self._hit_limit(f"orders:{client}", self.settings.order_rate_limit_per_minute):

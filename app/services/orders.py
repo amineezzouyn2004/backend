@@ -7,6 +7,7 @@ import unicodedata
 import uuid
 from dataclasses import dataclass
 
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from app.config import Settings
@@ -15,7 +16,7 @@ from app.integrations.sheets.payload import PUBLIC_REFERENCE_PREFIX, build_sheet
 from app.services.catalog import PRODUCTS
 from app.models.order import (
     AttributionRecord, ConsentRecord, IdempotencyRecord, Order, OrderItem,
-    OrderStatus, OrderStatusHistory,
+    OrderPayment, OrderStatus, OrderStatusHistory,
 )
 from app.models.tracking import OutboxEvent, TrackingEvent
 from app.repositories.orders import OrderRepository
@@ -71,18 +72,55 @@ def resolve_city(payload_city: str | None, allowed: list[str]) -> str | None:
     return normalized
 
 
-def request_fingerprint(payload: OrderCreate, normalized_name: str, phone: str) -> str:
+def request_fingerprint(
+    payload: OrderCreate,
+    normalized_name: str,
+    phone: str,
+    extra: dict[str, object] | None = None,
+) -> str:
     canonical = payload.model_dump(mode="json")
     canonical["full_name"] = normalized_name
     canonical["phone"] = phone
     canonical.pop("client_event_id", None)
+    if extra:
+        canonical["checkout"] = extra
     return hashlib.sha256(
         json.dumps(canonical, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
     ).hexdigest()
 
 
+@dataclass(frozen=True)
+class CheckoutAttachment:
+    """Checkout-v2 fields written onto the same orders row. Absent on POST /v1/orders."""
+
+    delivery_address: str | None
+    payment_method: str
+    payment_status: str
+    payment_fee_minor: int
+    shipping_minor: int | None
+    payment_provider: str
+
+
 def generate_public_reference() -> str:
     return f"{PUBLIC_REFERENCE_PREFIX}{secrets.token_urlsafe(18)}"
+
+
+CUSTOMER_NUMBER_START = 10001
+
+
+def format_customer_order_number(number: int) -> str:
+    return f"HANIN - MA {number}"
+
+
+def allocate_customer_number(db: Session) -> int:
+    bind = db.get_bind()
+    if bind.dialect.name == "postgresql":
+        value = db.scalar(text("SELECT nextval('order_customer_number_seq')"))
+        if value is None:
+            raise RuntimeError("order_customer_number_seq returned null")
+        return int(value)
+    current = db.scalar(select(func.max(Order.customer_number)))
+    return (current or (CUSTOMER_NUMBER_START - 1)) + 1
 
 
 def _public_product_id(item: OrderItem) -> str:
@@ -92,10 +130,36 @@ def _public_product_id(item: OrderItem) -> str:
     return item.sku_snapshot or item.product_slug or "unconfigured"
 
 
+CONFIRMATION_MESSAGE_AR = (
+    "استلمنا طلبكِ. سنتصل لتأكيد عنوان التوصيل قبل الشحن، ثم نجهّزه ليصلكِ في المنزل. الدفع عند الاستلام."
+)
+
+
+def _city_from_history(order: Order) -> str | None:
+    for entry in order.status_history:
+        metadata = entry.safe_metadata or {}
+        if not isinstance(metadata, dict):
+            continue
+        city = metadata.get("city")
+        if isinstance(city, str) and city.strip():
+            return city.strip()
+    return None
+
+
 def to_public(order: Order, event_id: uuid.UUID) -> OrderPublic:
     return OrderPublic(
         public_reference=order.public_reference,
+        customer_number=order.customer_number,
+        customer_order_number=(
+            format_customer_order_number(order.customer_number)
+            if order.customer_number is not None
+            else None
+        ),
         status=order.status,
+        customer_name=order.full_name,
+        phone_e164=order.phone_e164,
+        city=_city_from_history(order),
+        created_at=order.created_at,
         items=[
                 {
                     "product_id": _public_product_id(item),
@@ -121,11 +185,24 @@ def to_public(order: Order, event_id: uuid.UUID) -> OrderPublic:
             for entry in order.status_history
         ],
         blocker_code="ADDRESS_SHIPPING_TAX_REQUIRED",
-        message_ar=(
-            "استلمنا الطلب بحالة معلّقة للمراجعة التشغيلية. لا يُعد الطلب "
-            "مؤكدًا للشحن، لأن العنوان والشحن والضرائب وطريقة الإكمال غير محسومة."
-        ),
+        message_ar=CONFIRMATION_MESSAGE_AR,
     )
+
+
+def public_from_idempotency(stored: dict, order: Order) -> OrderPublic:
+    """Replay a stored confirmation, filling contact fields older snapshots lack."""
+    payload = dict(stored)
+    payload.setdefault("customer_name", order.full_name)
+    payload.setdefault("phone_e164", order.phone_e164)
+    payload.setdefault("city", _city_from_history(order))
+    payload.setdefault("created_at", order.created_at)
+    payload.setdefault("customer_number", order.customer_number)
+    if order.customer_number is not None:
+        payload.setdefault(
+            "customer_order_number",
+            format_customer_order_number(order.customer_number),
+        )
+    return OrderPublic.model_validate(payload)
 
 
 @dataclass(frozen=True)
@@ -143,6 +220,8 @@ def create_order(
     user_agent: str | None = None,
     client_ip: str | None = None,
     accept_language: str | None = None,
+    checkout: CheckoutAttachment | None = None,
+    idempotency_scope: str = "create_order",
 ) -> CreateOrderResult:
     name = normalize_name(payload.full_name)
     phone = normalize_moroccan_mobile(payload.phone)
@@ -150,14 +229,29 @@ def create_order(
     # when present (no dedicated column). Empty allow-list still accepts any
     # reasonable trimmed city; it is not silently dropped.
     resolved_city = resolve_city(payload.city, settings.allowed_city_list)
-    fingerprint = request_fingerprint(payload, name, phone)
+    fingerprint = request_fingerprint(
+        payload,
+        name,
+        phone,
+        extra=(
+            {
+                "delivery_address": checkout.delivery_address,
+                "payment_method": checkout.payment_method,
+            }
+            if checkout
+            else None
+        ),
+    )
     repository = OrderRepository(db)
-    existing = repository.find_idempotency("create_order", idempotency_key)
+    existing = repository.find_idempotency(idempotency_scope, idempotency_key)
     if existing:
         if existing.request_fingerprint != fingerprint:
             raise IdempotencyConflict
+        stored_order = db.get(Order, existing.order_id)
+        if stored_order is None:
+            raise IdempotencyConflict
         return CreateOrderResult(
-            response=OrderPublic.model_validate(existing.response_json),
+            response=public_from_idempotency(existing.response_json, stored_order),
             replayed=True,
         )
 
@@ -185,15 +279,26 @@ def create_order(
         attribution_id = attribution.id
 
     event_id = payload.client_event_id or uuid.uuid4()
+    shipping_minor = checkout.shipping_minor if checkout else None
+    payment_fee_minor = checkout.payment_fee_minor if checkout else None
+    total_minor = quote.total_minor
+    if checkout:
+        total_minor = quote.total_minor + (shipping_minor or 0) + payment_fee_minor
     order = Order(
         public_reference=generate_public_reference(),
+        customer_number=allocate_customer_number(db),
         status=OrderStatus.PENDING,
         full_name=name,
         phone_e164=phone,
         subtotal_minor=quote.subtotal_minor,
         discount_minor=quote.discount_minor,
-        total_minor=quote.total_minor,
+        shipping_minor=shipping_minor,
+        total_minor=total_minor,
         total_is_final=False,
+        delivery_address=checkout.delivery_address if checkout else None,
+        payment_method=checkout.payment_method if checkout else None,
+        payment_status=checkout.payment_status if checkout else None,
+        payment_fee_minor=payment_fee_minor,
         offer_code=quote.items[0].offer_code,
         offer_version=quote.items[0].offer_version,
         upsell_selected=payload.upsell_intent,
@@ -235,6 +340,18 @@ def create_order(
     )
     db.add(order)
     db.flush()
+    if checkout:
+        db.add(
+            OrderPayment(
+                order_id=order.id,
+                method=checkout.payment_method,
+                provider=checkout.payment_provider,
+                status=checkout.payment_status,
+                amount_minor=order.total_minor,
+                currency="MAD",
+            )
+        )
+        db.flush()
     event = TrackingEvent(
         internal_event_id=event_id,
         event_type="OrderSubmitted",
@@ -307,7 +424,7 @@ def create_order(
             "item_quantities": [item.offer_quantity for item in quote.items],
             "subtotal_minor": order.subtotal_minor,
             "discount_minor": order.discount_minor,
-            "shipping_minor": None,
+            "shipping_minor": order.shipping_minor,
             "tax_minor": None,
             "total_minor": order.total_minor,
             "total_is_final": False,
@@ -344,7 +461,7 @@ def create_order(
     response = to_public(order, event_id)
     db.add(
         IdempotencyRecord(
-            scope="create_order",
+            scope=idempotency_scope,
             key=idempotency_key,
             request_fingerprint=fingerprint,
             order_id=order.id,

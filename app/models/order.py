@@ -29,7 +29,27 @@ class Order(Base):
         CheckConstraint("subtotal_minor >= 0", name="ck_orders_subtotal_nonnegative"),
         CheckConstraint("discount_minor >= 0", name="ck_orders_discount_nonnegative"),
         CheckConstraint("total_minor >= 0", name="ck_orders_total_nonnegative"),
-        CheckConstraint("subtotal_minor - discount_minor = total_minor", name="ck_orders_merchandise_total"),
+        # Legacy orders (payment_method IS NULL) keep the original rule. Checkout-v2
+        # orders add shipping and the COD fee to the total.
+        CheckConstraint(
+            "(payment_method IS NULL AND subtotal_minor - discount_minor = total_minor) OR "
+            "(payment_method IS NOT NULL AND subtotal_minor - discount_minor "
+            "+ coalesce(shipping_minor, 0) + coalesce(payment_fee_minor, 0) = total_minor)",
+            name="ck_orders_merchandise_total",
+        ),
+        CheckConstraint(
+            "payment_fee_minor IS NULL OR payment_fee_minor >= 0",
+            name="ck_orders_payment_fee_nonnegative",
+        ),
+        CheckConstraint(
+            "payment_method IS NULL OR payment_method IN ('cod', 'card')",
+            name="ck_orders_payment_method",
+        ),
+        CheckConstraint(
+            "payment_status IS NULL OR payment_status IN "
+            "('due_on_delivery', 'collected', 'pending', 'paid', 'failed', 'cancelled')",
+            name="ck_orders_payment_status",
+        ),
         CheckConstraint("currency = 'MAD'", name="ck_orders_currency_mad"),
         Index("ix_orders_status_created_at", "status", "created_at"),
         Index("ix_orders_phone_created_at", "phone_e164", "created_at"),
@@ -37,6 +57,8 @@ class Order(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     public_reference: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    # Customer-facing sequential number. Lookup still uses public_reference.
+    customer_number: Mapped[int | None] = mapped_column(Integer, unique=True, index=True, nullable=True)
     status: Mapped[OrderStatus] = mapped_column(
         Enum(OrderStatus, name="order_status", native_enum=False, length=32),
         default=OrderStatus.PENDING, index=True,
@@ -69,8 +91,14 @@ class Order(Base):
     delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     returned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Checkout v2 only. NULL on every legacy order.
+    delivery_address: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    payment_method: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    payment_status: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    payment_fee_minor: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     items: Mapped[list["OrderItem"]] = relationship(back_populates="order", order_by="OrderItem.created_at")
+    payment: Mapped["OrderPayment | None"] = relationship(back_populates="order", uselist=False)
     status_history: Mapped[list["OrderStatusHistory"]] = relationship(
         back_populates="order", order_by="OrderStatusHistory.occurred_at"
     )
@@ -121,6 +149,46 @@ class OrderStatusHistory(Base):
     safe_metadata: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     order: Mapped[Order] = relationship(back_populates="status_history")
+
+
+class OrderPayment(Base):
+    """Money side of a checkout-v2 order, kept apart from the delivery status.
+
+    COD: `due_on_delivery` at creation, `collected` only when staff record the
+    cash actually received. Delivery never implies payment.
+    Card (future acquirer): `pending` -> `paid` / `failed`, driven by the
+    acquirer's verified callback, never by the browser redirect.
+    """
+
+    __tablename__ = "order_payments"
+    __table_args__ = (
+        CheckConstraint("amount_minor >= 0", name="ck_order_payments_amount_nonnegative"),
+        CheckConstraint(
+            "collected_minor IS NULL OR collected_minor >= 0",
+            name="ck_order_payments_collected_nonnegative",
+        ),
+        CheckConstraint("currency = 'MAD'", name="ck_order_payments_currency_mad"),
+        UniqueConstraint("order_id", name="uq_order_payments_order"),
+        Index("ix_order_payments_status", "status"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    order_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("orders.id", ondelete="RESTRICT"), index=True)
+    method: Mapped[str] = mapped_column(String(20))
+    provider: Mapped[str] = mapped_column(String(40))
+    status: Mapped[str] = mapped_column(String(20))
+    amount_minor: Mapped[int] = mapped_column(Integer)
+    currency: Mapped[str] = mapped_column(String(3), default="MAD")
+    provider_reference: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    collected_minor: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    collected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    collected_by: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    order: Mapped[Order] = relationship(back_populates="payment")
 
 
 class ConsentRecord(Base):

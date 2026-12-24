@@ -104,6 +104,8 @@ def main() -> None:
         assert created["status"] == "pending"
         assert created["total_minor"] == 69_900
         assert created["total_is_final"] is False
+        assert created["customer_name"] == "اختبار محلي"
+        assert str(created["phone_e164"]).startswith("+212")
         assert "full_name" not in created and "phone" not in created
 
         replay_response = client.post(f"{API_URL}/v1/orders", headers=headers, json=payload)

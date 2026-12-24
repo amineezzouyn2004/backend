@@ -3,7 +3,7 @@ from app.models.analytics import AnalyticsEvent
 from app.models.minfraud import MinFraudAssessment
 from app.models.order import (
     AttributionRecord, ConsentRecord, IdempotencyRecord, Order, OrderItem,
-    OrderStatus, OrderStatusHistory,
+    OrderPayment, OrderStatus, OrderStatusHistory,
 )
 from app.models.tracking import OutboxEvent, TrackingEvent, WebhookReceipt
 
@@ -11,5 +11,5 @@ __all__ = [
     "AdminSession", "AnalyticsEvent",
     "AttributionRecord", "ConsentRecord", "IdempotencyRecord",
     "MinFraudAssessment", "Order", "OrderItem", "OrderStatus",
-    "OrderStatusHistory", "OutboxEvent", "TrackingEvent", "WebhookReceipt",
+    "OrderPayment", "OrderStatusHistory", "OutboxEvent", "TrackingEvent", "WebhookReceipt",
 ]

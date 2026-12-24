@@ -66,7 +66,7 @@ def test_upsell_tampering_rejected_when_disabled() -> None:
     assert response.json()["code"] == "UPSELL_UNAVAILABLE"
 
 
-def test_create_order_and_public_confirmation_exclude_pii() -> None:
+def test_create_order_and_public_confirmation_shows_contact_to_token_holder() -> None:
     created = client.post(
         "/v1/orders",
         headers={"Idempotency-Key": "api-key-123456"},
@@ -74,8 +74,12 @@ def test_create_order_and_public_confirmation_exclude_pii() -> None:
     )
     assert created.status_code == 201
     body = created.json()
+    assert body["customer_name"] == "مريم العلوي"
+    assert body["phone_e164"].startswith("+212")
+    assert "سنتصل" in body["message_ar"]
     assert "full_name" not in body
     assert "phone" not in body
+    assert body["city"] is None
     assert body["public_reference"].startswith("HNIN-MA-")
     assert created.headers["cache-control"] == "no-store"
     confirmation = client.get(f"/v1/orders/{body['public_reference']}")

@@ -43,6 +43,7 @@ def payload(name: str = "مريم العلوي") -> OrderCreate:
     return OrderCreate(
         full_name=name,
         phone="0612345678",
+        city="الدار البيضاء",
         items=[
             {
                 "product_slug": "smart-baby-lamp",
@@ -79,6 +80,10 @@ def test_order_quotes_with_production_mapping_without_demo_flag(db: Session) -> 
     )
     assert result.replayed is False
     assert result.response.total_minor == 134_800
+    assert result.response.city == "الدار البيضاء"
+    assert result.response.created_at is not None
+    assert result.response.customer_number == 10001
+    assert result.response.customer_order_number == "HANIN - MA 10001"
     assert [item.offer_code for item in result.response.items] == ["OFFER_3", "OFFER_1"]
 
 

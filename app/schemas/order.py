@@ -66,7 +66,14 @@ class OrderStatusEntryPublic(BaseModel):
 
 class OrderPublic(BaseModel):
     public_reference: str
+    customer_number: int | None = None
+    customer_order_number: str | None = None
     status: OrderStatus
+    # Contact for the person who holds the opaque reference. Not a lookup key.
+    customer_name: str
+    phone_e164: str
+    city: str | None = None
+    created_at: datetime | None = None
     items: list[QuoteItemPublic]
     currency: Literal["MAD"]
     subtotal_minor: int

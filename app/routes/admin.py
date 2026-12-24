@@ -7,6 +7,7 @@ from app.config import get_settings
 from app.db.session import get_db
 from app.errors import DomainProblem
 from app.schemas.admin import AdminLoginRequest
+from app.schemas.checkout import CashCollectionCreate, CashCollectionPublic
 from app.services.admin_auth import (
     COOKIE_NAME,
     clear_session_cookie,
@@ -19,6 +20,7 @@ from app.services.admin_auth import (
 )
 from app.services.admin_metrics import collect_metrics
 from app.services.admin_orders import get_order, list_orders
+from app.services.checkout import CashCollectionRejected, record_cod_collection
 
 router = APIRouter(prefix="/v1/admin", tags=["admin"])
 
@@ -147,3 +149,30 @@ def order_detail(
         )
     response.headers["Cache-Control"] = "no-store, private"
     return payload
+
+
+@router.post("/orders/{reference}/cash-collection", response_model=CashCollectionPublic)
+def cash_collection(
+    reference: str,
+    payload: CashCollectionCreate,
+    response: Response,
+    db: Session = Depends(get_db),
+    session=Depends(_admin_session),
+) -> CashCollectionPublic:
+    try:
+        result = record_cod_collection(
+            db,
+            reference,
+            payload.collected_minor,
+            actor_id=session.username,
+        )
+    except CashCollectionRejected as exc:
+        status = 404 if exc.code == "ORDER_NOT_FOUND" else 409
+        raise DomainProblem(
+            status,
+            exc.code,
+            "تعذر تسجيل التحصيل",
+            exc.detail,
+        ) from exc
+    response.headers["Cache-Control"] = "no-store, private"
+    return result

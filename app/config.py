@@ -76,6 +76,12 @@ class Settings(BaseSettings):
     # free text when this list is empty (any reasonable trimmed name or null).
     # Do NOT invent a coverage list. When non-empty, a provided city must match.
     allowed_cities: str = ""
+    # Checkout v2. Off by default. POST /v1/orders is unchanged either way.
+    checkout_v2_enabled: bool = False
+    # COD surcharge in minor units. 50 MAD = 5000. Applied only on checkout v2.
+    cod_fee_minor: int = Field(default=5_000, ge=0, le=100_000)
+    # Leave unset until operations approve a shipping amount. Do not invent one.
+    checkout_shipping_minor: int | None = Field(default=None, ge=0)
 
     @model_validator(mode="after")
     def validate_feature_configuration(self) -> "Settings":
@@ -88,6 +94,13 @@ class Settings(BaseSettings):
                 "SHEETS_WEBHOOK_URL and SHEETS_WEBHOOK_SECRET are required when enabled"
             )
         return self
+
+    @field_validator("checkout_shipping_minor", mode="before")
+    @classmethod
+    def empty_shipping_is_unset(cls, value: object) -> object:
+        if value is None or value == "":
+            return None
+        return value
 
     @field_validator("maxmind_minfraud_host")
     @classmethod

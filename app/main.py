@@ -10,7 +10,7 @@ from app.errors import (
     validation_problem_handler,
 )
 from app.middleware import RequestContextMiddleware, RequestGuardMiddleware
-from app.routes import admin, catalog, events, health, offers, orders
+from app.routes import admin, catalog, checkout, events, health, offers, orders
 
 
 settings = get_settings()
@@ -45,5 +45,6 @@ app.include_router(health.router)
 app.include_router(catalog.router)
 app.include_router(offers.router)
 app.include_router(orders.router)
+app.include_router(checkout.router)
 app.include_router(admin.router)
 app.include_router(events.router)

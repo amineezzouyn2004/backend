@@ -7,7 +7,7 @@ from typing import Any
 from sqlalchemy import Select, func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
-from app.models.order import Order, OrderItem, OrderStatus, OrderStatusHistory
+from app.models.order import Order, OrderItem, OrderPayment, OrderStatus, OrderStatusHistory
 from app.services.admin_metrics import casablanca_range
 from app.services.phone import InvalidMoroccanPhone, normalize_moroccan_mobile
 
@@ -91,6 +91,10 @@ def serialize_order(order: Order, *, detail: bool) -> dict[str, object]:
     history = list(order.status_history)
     payload: dict[str, object] = {
         "public_reference": order.public_reference,
+        "customer_number": order.customer_number,
+        "customer_order_number": (
+            f"HANIN - MA {order.customer_number}" if order.customer_number is not None else None
+        ),
         "status": order.status.value,
         "created_at": order.created_at.isoformat() if order.created_at else None,
         "full_name": order.full_name,
@@ -119,7 +123,27 @@ def serialize_order(order: Order, *, detail: bool) -> dict[str, object]:
             "قد تتصل حنين لتأكيد الطلب. الطلب معلّق للمراجعة التشغيلية "
             "والدفع عند الاستلام."
         )
-        payload["payment_label_ar"] = "الدفع عند الاستلام"
+        payload["payment_label_ar"] = (
+            "بطاقة بنكية" if order.payment_method == "card" else "الدفع عند الاستلام"
+        )
+        payload["delivery_address"] = order.delivery_address
+        payload["payment_method"] = order.payment_method
+        payload["payment_status"] = order.payment_status
+        payload["payment_fee_minor"] = order.payment_fee_minor
+        payload["merchandise_total_minor"] = order.subtotal_minor - order.discount_minor
+        payload["amount_due_minor"] = order.total_minor
+        payment = order.payment
+        payload["cash_collection"] = (
+            {
+                "status": payment.status,
+                "amount_minor": payment.amount_minor,
+                "collected_minor": payment.collected_minor,
+                "collected_at": payment.collected_at.isoformat() if payment.collected_at else None,
+                "collected_by": payment.collected_by,
+            }
+            if isinstance(payment, OrderPayment)
+            else None
+        )
     return payload
 
 
@@ -172,7 +196,11 @@ def list_orders(
 def get_order(db: Session, reference: str) -> dict[str, object] | None:
     order = db.scalar(
         select(Order)
-        .options(selectinload(Order.items), selectinload(Order.status_history))
+        .options(
+            selectinload(Order.items),
+            selectinload(Order.status_history),
+            selectinload(Order.payment),
+        )
         .where(Order.public_reference == reference)
     )
     if order is None:
