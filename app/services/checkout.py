@@ -74,8 +74,8 @@ def _order_create_from_checkout(payload: CheckoutOrderCreate) -> OrderCreate:
     )
 
 
-def to_checkout_public(order: Order, event_id) -> CheckoutOrderPublic:
-    base = to_public(order, event_id).model_dump()
+def to_checkout_public(order: Order, event_id, purchase_event_id=None) -> CheckoutOrderPublic:
+    base = to_public(order, event_id, purchase_event_id).model_dump()
     base["shipping_minor"] = order.shipping_minor
     payment_status = order.payment_status if order.payment_status in {COD_DUE, COD_COLLECTED} else COD_DUE
     return CheckoutOrderPublic(
@@ -145,7 +145,11 @@ def create_checkout_order(
     if order is None:
         raise IdempotencyConflict
     return CreateCheckoutResult(
-        response=to_checkout_public(order, created.response.event_id),
+        response=to_checkout_public(
+            order,
+            created.response.event_id,
+            created.response.purchase_event_id,
+        ),
         replayed=created.replayed,
     )
 
@@ -154,7 +158,9 @@ def get_checkout_order(db: Session, public_reference: str, event_id) -> Checkout
     order = _load_checkout_order(db, public_reference)
     if order is None or order.payment_method != COD_METHOD:
         return None
-    return to_checkout_public(order, event_id)
+    from app.services.ads_tracking import purchase_event_id_for
+
+    return to_checkout_public(order, event_id, purchase_event_id_for(db, order))
 
 
 def record_cod_collection(

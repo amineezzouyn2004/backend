@@ -21,6 +21,7 @@ from app.models.order import (
 from app.models.tracking import OutboxEvent, TrackingEvent
 from app.repositories.orders import OrderRepository
 from app.schemas.order import OrderCreate, OrderPublic, OrderStatusEntryPublic
+from app.services.ads_tracking import purchase_event_id_for, queue_successful_purchase
 from app.services.catalog import quote_cart
 from app.services.phone import normalize_moroccan_mobile
 
@@ -146,7 +147,11 @@ def _city_from_history(order: Order) -> str | None:
     return None
 
 
-def to_public(order: Order, event_id: uuid.UUID) -> OrderPublic:
+def to_public(
+    order: Order,
+    event_id: uuid.UUID,
+    purchase_event_id: uuid.UUID | None = None,
+) -> OrderPublic:
     return OrderPublic(
         public_reference=order.public_reference,
         customer_number=order.customer_number,
@@ -180,6 +185,7 @@ def to_public(order: Order, event_id: uuid.UUID) -> OrderPublic:
         discount_minor=order.discount_minor,
         total_minor=order.total_minor,
         event_id=event_id,
+        purchase_event_id=purchase_event_id,
         status_history=[
             OrderStatusEntryPublic(status=entry.to_status, occurred_at=entry.occurred_at)
             for entry in order.status_history
@@ -197,6 +203,7 @@ def public_from_idempotency(stored: dict, order: Order) -> OrderPublic:
     payload.setdefault("city", _city_from_history(order))
     payload.setdefault("created_at", order.created_at)
     payload.setdefault("customer_number", order.customer_number)
+    payload.setdefault("purchase_event_id", None)
     if order.customer_number is not None:
         payload.setdefault(
             "customer_order_number",
@@ -250,10 +257,12 @@ def create_order(
         stored_order = db.get(Order, existing.order_id)
         if stored_order is None:
             raise IdempotencyConflict
-        return CreateOrderResult(
-            response=public_from_idempotency(existing.response_json, stored_order),
-            replayed=True,
-        )
+        replayed = public_from_idempotency(existing.response_json, stored_order)
+        if replayed.purchase_event_id is None:
+            replayed = replayed.model_copy(
+                update={"purchase_event_id": purchase_event_id_for(db, stored_order)}
+            )
+        return CreateOrderResult(response=replayed, replayed=True)
 
     quote = quote_cart(
         payload.items,
@@ -366,13 +375,8 @@ def create_order(
     destinations: list[str] = []
     if settings.sheets_webhook_enabled:
         destinations.append("sheets")
-    if settings.tracking_enabled and payload.consent and payload.consent.advertising:
-        if settings.meta_capi_enabled:
-            destinations.append("meta")
-        if settings.tiktok_capi_enabled:
-            destinations.append("tiktok")
-        if settings.snap_capi_enabled:
-            destinations.append("snap")
+    # Unconfirmed COD submissions are not Purchase events. Ad CAPI Purchase
+    # is queued only after the order reaches confirmed.
     if is_minfraud_ready(settings):
         destinations.append("minfraud")
     elif settings.maxmind_minfraud_enabled:
@@ -458,7 +462,14 @@ def create_order(
             )
         )
     db.flush()
-    response = to_public(order, event_id)
+    purchase_event_id = queue_successful_purchase(
+        db,
+        settings,
+        order,
+        client_ip=client_ip,
+        user_agent=user_agent,
+    )
+    response = to_public(order, event_id, purchase_event_id)
     db.add(
         IdempotencyRecord(
             scope=idempotency_scope,

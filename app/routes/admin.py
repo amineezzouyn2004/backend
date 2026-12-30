@@ -21,6 +21,8 @@ from app.services.admin_auth import (
 from app.services.admin_metrics import collect_metrics
 from app.services.admin_orders import get_order, list_orders
 from app.services.checkout import CashCollectionRejected, record_cod_collection
+from app.services.lifecycle import InvalidTransition
+from app.services.order_confirmation import OrderNotFound, confirm_order
 
 router = APIRouter(prefix="/v1/admin", tags=["admin"])
 
@@ -176,3 +178,31 @@ def cash_collection(
         ) from exc
     response.headers["Cache-Control"] = "no-store, private"
     return result
+
+
+@router.post("/orders/{reference}/confirm")
+def confirm(
+    reference: str,
+    response: Response,
+    db: Session = Depends(get_db),
+    session=Depends(_admin_session),
+) -> dict[str, object]:
+    try:
+        order = confirm_order(db, get_settings(), reference, actor_id=session.username)
+    except OrderNotFound as exc:
+        raise DomainProblem(
+            404,
+            "ORDER_NOT_FOUND",
+            "الطلب غير موجود",
+            "تعذر العثور على مرجع الطلب.",
+        ) from exc
+    except InvalidTransition as exc:
+        raise DomainProblem(
+            409,
+            "ORDER_CONFIRMATION_BLOCKED",
+            "تعذر تأكيد الطلب",
+            "التأكيد يتطلب إجماليًا نهائيًا وحالة معلّقة.",
+        ) from exc
+    payload = get_order(db, order.public_reference)
+    response.headers["Cache-Control"] = "no-store, private"
+    return payload or {"public_reference": order.public_reference, "status": order.status.value}

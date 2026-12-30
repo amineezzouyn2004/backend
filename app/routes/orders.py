@@ -10,6 +10,7 @@ from app.errors import DomainProblem
 from app.integrations.minfraud import client_ip_for_minfraud, is_minfraud_ready
 from app.models.tracking import TrackingEvent
 from app.repositories.orders import OrderRepository
+from app.services.ads_tracking import purchase_event_id_for
 from app.schemas.order import OrderCreate, OrderPublic
 from app.services.catalog import (
     DuplicateProductError, OfferUnavailableError,
@@ -79,4 +80,4 @@ def retrieve(public_reference: str, response: Response, db: Session = Depends(ge
     if event_id is None:
         raise DomainProblem(500, "INTERNAL_ERROR", "تعذر إكمال الطلب", "تعذر تحميل تأكيد الطلب.")
     response.headers["Cache-Control"] = "no-store, private"
-    return to_public(order, event_id)
+    return to_public(order, event_id, purchase_event_id_for(db, order))

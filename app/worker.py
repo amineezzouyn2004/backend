@@ -13,6 +13,7 @@ from app.integrations.minfraud import (
     store_assessment,
 )
 from app.integrations.sheets import SheetsWebhookClient
+from app.integrations.tracking.delivery import deliver_meta, deliver_snap, deliver_tiktok
 from app.models.tracking import DeliveryStatus, OutboxEvent
 
 
@@ -91,6 +92,32 @@ def process_outbox(
                     service=gateway.service,
                     result=result,
                 )
+            _apply_result(
+                event,
+                delivered=result.delivered,
+                retryable=result.retryable,
+                error_code=result.error_code,
+                max_attempts=settings.outbox_max_attempts,
+            )
+            processed += 1
+            continue
+        if event.destination in {"meta", "tiktok", "snap"}:
+            if not settings.tracking_enabled:
+                continue
+            if event.destination == "meta" and not settings.meta_capi_enabled:
+                continue
+            if event.destination == "tiktok" and not settings.tiktok_capi_enabled:
+                continue
+            if event.destination == "snap" and not settings.snap_capi_enabled:
+                continue
+            if event.event_type in {"OrderConfirmed", "Purchase"} and not settings.purchase_tracking_enabled:
+                continue
+            deliver = {
+                "meta": deliver_meta,
+                "tiktok": deliver_tiktok,
+                "snap": deliver_snap,
+            }[event.destination]
+            result = deliver(settings, event.payload)
             _apply_result(
                 event,
                 delivered=result.delivered,

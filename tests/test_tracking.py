@@ -21,6 +21,12 @@ def test_provider_specific_mappings_and_no_purchase_default() -> None:
     assert map_event("ProductViewed", "meta") == "ViewContent"
     assert map_event("CheckoutStarted", "snap") == "START_CHECKOUT"
     assert map_event("OrderSubmitted", "meta") is None
+    assert map_event("Purchase", "meta") == "Purchase"
+    assert map_event("Purchase", "snap") == "PURCHASE"
+    assert map_event("Purchase", "tiktok") == "Purchase"
+    assert map_event("OrderConfirmed", "meta") == "Purchase"
+    assert map_event("OrderConfirmed", "snap") == "PURCHASE"
+    assert map_event("OrderConfirmed", "tiktok") == "Purchase"
 
 
 def test_platform_hashing_is_separate_and_refuses_double_hash() -> None:

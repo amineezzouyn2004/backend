@@ -37,13 +37,19 @@ class Settings(BaseSettings):
     outbox_max_attempts: int = Field(default=8, ge=1, le=30)
     meta_capi_enabled: bool = False
     meta_capi_endpoint: str | None = None
+    meta_pixel_id: str | None = None
     meta_access_token: str | None = None
+    meta_graph_api_version: str = "v21.0"
+    meta_test_event_code: str | None = None
     tiktok_capi_enabled: bool = False
     tiktok_capi_endpoint: str | None = None
+    tiktok_pixel_id: str | None = None
     tiktok_access_token: str | None = None
+    tiktok_test_event_code: str | None = None
     snap_capi_enabled: bool = False
     snap_pixel_id: str | None = None
     snap_access_token: str | None = None
+    snap_test_event_code: str | None = None
     maxmind_minfraud_enabled: bool = False
     maxmind_account_id: str | None = None
     maxmind_license_key: str | None = None
@@ -93,6 +99,12 @@ class Settings(BaseSettings):
             raise ValueError(
                 "SHEETS_WEBHOOK_URL and SHEETS_WEBHOOK_SECRET are required when enabled"
             )
+        if self.meta_capi_enabled and (not self.meta_pixel_id or not self.meta_access_token):
+            raise ValueError("META_PIXEL_ID and META_ACCESS_TOKEN are required when META_CAPI_ENABLED=true")
+        if self.tiktok_capi_enabled and (not self.tiktok_pixel_id or not self.tiktok_access_token):
+            raise ValueError("TIKTOK_PIXEL_ID and TIKTOK_ACCESS_TOKEN are required when TIKTOK_CAPI_ENABLED=true")
+        if self.snap_capi_enabled and (not self.snap_pixel_id or not self.snap_access_token):
+            raise ValueError("SNAP_PIXEL_ID and SNAP_ACCESS_TOKEN are required when SNAP_CAPI_ENABLED=true")
         return self
 
     @field_validator("checkout_shipping_minor", mode="before")

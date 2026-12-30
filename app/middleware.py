@@ -70,6 +70,7 @@ class RequestGuardMiddleware(BaseHTTPMiddleware):
             "/v1/checkout/card-sessions",
             "/v1/admin/login",
             "/v1/events/view",
+            "/v1/events/ads",
         }
         if (
             request.method == "POST"
@@ -96,7 +97,7 @@ class RequestGuardMiddleware(BaseHTTPMiddleware):
             )
             if limited:
                 return self._rate_limited(request)
-        if request.method == "POST" and request.url.path == "/v1/events/view":
+        if request.method == "POST" and request.url.path in {"/v1/events/view", "/v1/events/ads"}:
             limited = self._hit_limit(
                 f"events:{request.client.host if request.client else 'unknown'}",
                 self.settings.event_rate_limit_per_minute,

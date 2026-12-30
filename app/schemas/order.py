@@ -83,6 +83,7 @@ class OrderPublic(BaseModel):
     total_minor: int
     total_is_final: Literal[False] = False
     event_id: UUID
+    purchase_event_id: UUID | None = None
     status_history: list[OrderStatusEntryPublic]
     blocker_code: Literal["ADDRESS_SHIPPING_TAX_REQUIRED"]
     message_ar: str
